@@ -36,3 +36,7 @@ frontend/.vite/
 .idea/
 .DS_Store
 Thumbs.db
+
+# ---- Secrets / environment ----
+.env
+.env.*
