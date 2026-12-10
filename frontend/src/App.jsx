@@ -23,7 +23,14 @@ const EXAMPLES = [
   "climate change",
 ];
 
+const ASK_EXAMPLES = [
+  "What did Simone Biles say about Larry Nassar?",
+  "Why did Starbucks and Subway receive an F rating?",
+  "Who won the 2025 Mars Colony World Cup?",
+];
+
 export default function App() {
+  const [mode, setMode] = useState("search");
   const [query, setQuery] = useState("");
   const [method, setMethod] = useState("hybrid");
   const [topK, setTopK] = useState(10);
@@ -31,6 +38,7 @@ export default function App() {
   const [categories, setCategories] = useState([]);
   const [health, setHealth] = useState(null);
   const [data, setData] = useState(null);
+  const [askData, setAskData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   // Doc ids the user marked relevant (for true relevance feedback on "prf").
@@ -70,11 +78,48 @@ export default function App() {
         throw new Error(body.detail || `Request failed (${res.status})`);
       }
       setData(await res.json());
+      setAskData(null);
     } catch (e) {
       setError(e.message);
       setData(null);
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function runAsk(q = query) {
+    if (!q.trim()) return;
+    setLoading(true);
+    setError("");
+    try {
+      const res = await fetch("/api/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          query: q,
+          top_k: Math.min(topK, 10),
+          category: category || null,
+        }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.detail || `Request failed (${res.status})`);
+      }
+      setAskData(await res.json());
+      setData(null);
+    } catch (e) {
+      setError(e.message);
+      setAskData(null);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function submitQuery(q = query) {
+    if (mode === "ask") {
+      runAsk(q);
+    } else {
+      runSearch(q);
     }
   }
 
@@ -87,7 +132,9 @@ export default function App() {
   }
 
   const bertDisabled = health && !health.bert_available;
-  const feedbackMode = method === "prf";
+  const ragAvailable = Boolean(health?.rag_available);
+  const askMode = ragAvailable && mode === "ask";
+  const feedbackMode = !askMode && method === "prf";
 
   return (
     <div className="app">
@@ -107,51 +154,83 @@ export default function App() {
       </header>
 
       <section className="searchbar">
+        {ragAvailable && (
+          <div className="mode-toggle" role="tablist" aria-label="Interaction mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!askMode}
+              className={`mode-btn ${!askMode ? "active" : ""}`}
+              onClick={() => { setMode("search"); setError(""); }}
+            >
+              Search
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={askMode}
+              className={`mode-btn ${askMode ? "active" : ""}`}
+              onClick={() => { setMode("ask"); setError(""); }}
+            >
+              Ask (RAG)
+            </button>
+          </div>
+        )}
+
         <div className="input-row">
           <input
             type="text"
             value={query}
-            placeholder="Search the news…"
+            placeholder={askMode ? "Ask a question about the news…" : "Search the news…"}
             onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && runSearch()}
+            onKeyDown={(e) => e.key === "Enter" && submitQuery()}
             autoFocus
           />
-          <button onClick={() => runSearch()} disabled={loading}>
-            {loading ? "Searching…" : "Search"}
+          <button onClick={() => submitQuery()} disabled={loading}>
+            {loading ? (askMode ? "Thinking…" : "Searching…") : (askMode ? "Ask" : "Search")}
           </button>
         </div>
 
         <div className="examples">
-          {EXAMPLES.map((ex) => (
-            <button key={ex} className="chip" onClick={() => { setQuery(ex); runSearch(ex); }}>
+          {(askMode ? ASK_EXAMPLES : EXAMPLES).map((ex) => (
+            <button key={ex} className="chip" onClick={() => { setQuery(ex); submitQuery(ex); }}>
               {ex}
             </button>
           ))}
         </div>
 
         <div className="controls">
-          <div className="methods">
-            {METHODS.map((m) => {
-              const disabled = m.semantic && bertDisabled;
-              return (
-                <button
-                  key={m.id}
-                  className={`method ${method === m.id ? "active" : ""}`}
-                  title={disabled ? "BERT not enabled on this deployment" : m.hint}
-                  disabled={disabled}
-                  onClick={() => setMethod(m.id)}
-                >
-                  {m.label}
-                </button>
-              );
-            })}
-          </div>
+          {!askMode ? (
+            <div className="methods">
+              {METHODS.map((m) => {
+                const disabled = m.semantic && bertDisabled;
+                return (
+                  <button
+                    key={m.id}
+                    className={`method ${method === m.id ? "active" : ""}`}
+                    title={disabled ? "BERT not enabled on this deployment" : m.hint}
+                    disabled={disabled}
+                    onClick={() => setMethod(m.id)}
+                  >
+                    {m.label}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="ask-hint">
+              Grounded answers strictly cite retrieved corpus articles or refuse when unsupported.
+            </div>
+          )}
 
           <div className="filters">
             <label>
-              Results
-              <select value={topK} onChange={(e) => setTopK(Number(e.target.value))}>
-                {[5, 10, 20, 30].map((n) => (
+              {askMode ? "Top sources" : "Results"}
+              <select
+                value={askMode ? Math.min(topK, 10) : topK}
+                onChange={(e) => setTopK(Number(e.target.value))}
+              >
+                {(askMode ? [3, 5, 10] : [5, 10, 20, 30]).map((n) => (
                   <option key={n} value={n}>{n}</option>
                 ))}
               </select>
@@ -177,7 +256,52 @@ export default function App() {
 
       {error && <div className="error">⚠ {error}</div>}
 
-      {data && (
+      {askMode && askData && (
+        <section className="results ask-panel">
+          <div className="results-meta">
+            <span>
+              Answer for <em>“{askData.query}”</em>
+            </span>
+            <span className="timing">{askData.method} · {askData.elapsed_ms} ms</span>
+          </div>
+
+          {askData.refused ? (
+            <div className="refusal-banner">
+              <div className="refusal-head">
+                <strong>Refused</strong>
+                {askData.refusal_reason && (
+                  <span className="refusal-reason">{askData.refusal_reason}</span>
+                )}
+              </div>
+              <p>{askData.answer}</p>
+            </div>
+          ) : (
+            <>
+              <div className="ask-answer">{askData.answer}</div>
+              {askData.citations?.length > 0 && (
+                <ol className="cards">
+                  {askData.citations.map((c) => (
+                    <li key={c.doc_id} className="card">
+                      <div className="card-head">
+                        <span className="citation-id">[{c.doc_id}]</span>
+                        <a href={safeUrl(c.link)} target="_blank" rel="noreferrer" className="headline">
+                          {c.headline}
+                        </a>
+                      </div>
+                      <div className="card-foot">
+                        <span className="cat">{c.category}</span>
+                        <span className="score">score {c.score}</span>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </>
+          )}
+        </section>
+      )}
+
+      {!askMode && data && (
         <section className="results">
           <div className="results-meta">
             <span>

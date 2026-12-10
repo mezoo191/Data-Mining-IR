@@ -15,9 +15,9 @@ RUN npm run build
 FROM python:3.11-slim
 WORKDIR /app
 
-# Python deps (core + BERT for the full semantic version)
-COPY requirements.txt requirements-bert.txt ./
-RUN pip install --no-cache-dir -r requirements.txt -r requirements-bert.txt
+# Python deps (core + BERT + optional RAG SDK; RAG activates when LLM_API_KEY is set)
+COPY requirements.txt requirements-bert.txt requirements-rag.txt ./
+RUN pip install --no-cache-dir -r requirements.txt -r requirements-bert.txt -r requirements-rag.txt
 
 # App code + committed sample + the built UI
 COPY src/ ./src/
