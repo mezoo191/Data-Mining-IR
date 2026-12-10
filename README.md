@@ -9,11 +9,13 @@ app_port: 7860
 
 # News Search Engine
 
-A from-scratch **information retrieval system** over 200,000+ news articles. The
+A from-scratch **information retrieval and grounded RAG system** over 200,000+ news articles. The
 full IR stack is implemented by hand — inverted index, **TF-IDF** and **BM25**
 ranking, query expansion (relevance feedback, WordNet), and **true dense
-semantic retrieval with BERT** — plus a **Hybrid** method that fuses lexical and
-semantic search. Served through a **FastAPI** backend and a **React** frontend.
+semantic retrieval with BERT** — plus **Hybrid** RRF fusion and an optional
+tool-calling **RAG (`POST /api/ask`)** layer with pre-LLM score gating,
+fail-closed citation verification, and a 40-case evaluation suite. Served
+through a **FastAPI** backend and a **React** frontend.
 
 > Built on the [HuffPost News Category Dataset](https://www.kaggle.com/datasets/rmisra/news-category-dataset)
 > (~210k articles, 42 categories).
@@ -194,6 +196,19 @@ meaningful metric** (recall denominators span entire categories).
 > robust across query types. WordNet expansion *lowers* precision here (noisy
 > synonyms) — a useful negative result.
 
+### Grounded RAG evaluation
+
+Measured across 40 labeled cases in [data/eval_rag.jsonl](data/eval_rag.jsonl) (`15` single-doc, `8` multi-doc, `10` unanswerable, `7` adversarial injection; `top_k=5`):
+
+| Run | Refusal Acc | False Refusal | Tool Call | Pre-Gate Cit | Post-Gate Cit | Recall@5 | p50 Latency |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **Hybrid (`--mode live`, `gemini-2.5-flash`)** | 92.5% | 13.0% | 100.0% | 100.0% | 100.0% | 100.0% | 2923.80 ms |
+| Hybrid (`--mode offline`) | 100.0% | 0.0% | 100.0% | 100.0% | 100.0% | 100.0% | 16.46 ms |
+| BM25 (`--mode offline`) | 87.5% | 21.7% | 100.0% | 100.0% | 100.0% | 98.6% | 0.23 ms |
+| Hybrid + Fault Injection (`--ablation`) | 70.0% | 52.2% | 100.0% | **52.4%** | **100.0%** | 100.0% | 15.34 ms |
+
+Full per-slice tables, failure-case analysis, and corpus limitations are documented in [docs/EVALUATION.md](docs/EVALUATION.md).
+
 ## Project structure
 
 ```
@@ -219,7 +234,7 @@ news-search-engine/
 
 ## Tech stack
 
-Python · NLTK · FastAPI · React · Vite · sentence-transformers · NumPy · pytest
+Python · NLTK · FastAPI · Pydantic · OpenAI SDK · React · Vite · sentence-transformers · NumPy · Docker · pytest
 
 ## Roadmap
 
