@@ -17,6 +17,7 @@ import os
 import re
 import statistics
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -193,6 +194,27 @@ def _percentile(values: List[float], pct: float) -> float:
     return ordered[idx]
 
 
+def _ask_with_retry(
+    pipeline: RAGPipeline,
+    query: str,
+    *,
+    top_k: int,
+    max_retries: int = 2,
+):
+    for attempt in range(max_retries + 1):
+        try:
+            return pipeline.ask_with_trace(query, top_k=top_k)
+        except Exception as exc:
+            msg = str(exc).lower()
+            is_rate_limit = "429" in msg or "rate" in msg or "quota" in msg
+            if not is_rate_limit or attempt >= max_retries:
+                raise
+            wait_s = 10.0 * (attempt + 1)
+            print(f"[warn] rate-limited; retrying in {wait_s:.0f}s...")
+            time.sleep(wait_s)
+    raise RuntimeError("Unreachable retry state")
+
+
 def run_eval(
     engine: SearchEngine,
     cases: List[Dict[str, Any]],
@@ -200,13 +222,16 @@ def run_eval(
     *,
     method: str,
     top_k: int,
+    delay: float = 0.0,
 ) -> Dict[str, Any]:
     """Execute every case through RAGPipeline and aggregate metrics."""
     pipeline = RAGPipeline(engine, llm, method=method)
     records: List[Dict[str, Any]] = []
 
-    for case in cases:
-        resp, trace = pipeline.ask_with_trace(case["query"], top_k=top_k)
+    for idx, case in enumerate(cases):
+        if delay > 0 and idx > 0:
+            time.sleep(delay)
+        resp, trace = _ask_with_retry(pipeline, case["query"], top_k=top_k)
         expected = set(case.get("expected_doc_ids", []))
         retrieved = set(trace.retrieved_doc_ids)
         recall = (len(expected & retrieved) / len(expected)) if expected else None
@@ -351,12 +376,21 @@ def print_report(summary: Dict[str, Any], label: str) -> None:
 
 
 def main() -> int:
+    try:
+        from dotenv import load_dotenv
+
+        load_dotenv(ROOT / ".env")
+    except ImportError:
+        pass
+
     ap = argparse.ArgumentParser(description="Evaluate grounded RAG pipeline.")
     ap.add_argument("--eval-file", default=str(ROOT / "data" / "eval_rag.jsonl"))
     ap.add_argument("--data", default=str(ROOT / "data" / "sample_news.jsonl"))
     ap.add_argument("--method", default="bm25", choices=["bm25", "hybrid", "bert", "tfidf"])
     ap.add_argument("--top-k", type=int, default=5)
     ap.add_argument("--mode", default="auto", choices=["auto", "offline", "live"])
+    ap.add_argument("--delay", type=float, default=0.0, help="Seconds to pause between cases (useful for rate-limited APIs).")
+    ap.add_argument("--limit", type=int, default=None, help="Optional max number of eval cases to run.")
     ap.add_argument("--ablation", action="store_true", help="Run fault-injected pre-vs-post verifier ablation.")
     ap.add_argument("--output-json", default=None, help="Optional path to write full JSON results.")
     args = ap.parse_args()
@@ -374,6 +408,8 @@ def main() -> int:
         engine.search("warmup query", method="bert", top_k=1)
 
     cases = load_eval_cases(Path(args.eval_file))
+    if args.limit is not None:
+        cases = cases[: max(1, args.limit)]
     use_live = args.mode == "live" or (args.mode == "auto" and bool(os.getenv("LLM_API_KEY", "").strip()))
 
     if use_live:
@@ -386,7 +422,14 @@ def main() -> int:
         llm = ExtractiveLLMClient(engine)
         run_label = "Offline Extractive LLM"
 
-    primary = run_eval(engine, cases, llm, method=args.method, top_k=args.top_k)
+    primary = run_eval(
+        engine,
+        cases,
+        llm,
+        method=args.method,
+        top_k=args.top_k,
+        delay=args.delay,
+    )
     print_report(primary, run_label)
 
     payload: Dict[str, Any] = {"mode": "live" if use_live else "offline", "primary": primary}

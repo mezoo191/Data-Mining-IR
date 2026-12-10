@@ -13,6 +13,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))  # make the top-level `api` package importable
 os.environ["INDEX_PATH"] = str(ROOT / "tests" / "_no_such_index.pkl")
+os.environ["DISABLE_DOTENV"] = "1"
+os.environ.pop("LLM_API_KEY", None)
 
 from fastapi.testclient import TestClient  # noqa: E402
 import api.main as api_main  # noqa: E402

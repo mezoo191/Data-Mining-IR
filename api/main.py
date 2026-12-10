@@ -67,6 +67,13 @@ def _load_engine() -> SearchEngine:
 
 
 def _load_rag(engine: SearchEngine) -> Optional[RAGPipeline]:
+    if os.getenv("DISABLE_DOTENV") != "1":
+        try:
+            from dotenv import load_dotenv
+
+            load_dotenv(ROOT / ".env")
+        except ImportError:
+            pass
     try:
         client = OpenAILLMClient.from_env()
     except ImportError as exc:
