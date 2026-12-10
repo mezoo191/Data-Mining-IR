@@ -5,6 +5,7 @@ Endpoints
 GET  /api/health              -> liveness + index stats
 GET  /api/categories          -> list of categories (for the UI filter)
 GET  /api/search              -> run a search
+POST /api/ask                 -> grounded RAG question answering
 
 The index is loaded once at startup from ``artifacts/index.pkl`` (build it with
 ``python scripts/build_index.py``). If that file is missing, the API builds an
@@ -26,12 +27,14 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, field_validator
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from news_search import InvertedIndex, SearchEngine, build_index, load_corpus  # noqa: E402
 from news_search.engine import METHODS  # noqa: E402
+from news_search.rag import AskResponse, OpenAILLMClient, RAGPipeline  # noqa: E402
 
 INDEX_PATH = Path(os.getenv("INDEX_PATH", ROOT / "artifacts" / "index.pkl"))
 SAMPLE_PATH = ROOT / "data" / "sample_news.jsonl"
@@ -63,14 +66,28 @@ def _load_engine() -> SearchEngine:
     return SearchEngine(index, dense=dense)
 
 
+def _load_rag(engine: SearchEngine) -> Optional[RAGPipeline]:
+    try:
+        client = OpenAILLMClient.from_env()
+    except ImportError as exc:
+        print(f"RAG disabled: {exc}")
+        return None
+    if client is None:
+        return None
+    return RAGPipeline(engine, client)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     engine = _load_engine()
+    rag = _load_rag(engine)
     state["engine"] = engine
+    state["rag"] = rag
     print(
         f">>> Ready: {engine.index.num_docs:,} documents | "
         f"{engine.index.vocabulary_size:,} terms | "
-        f"BERT {'ENABLED' if engine.dense is not None else 'disabled'}"
+        f"BERT {'ENABLED' if engine.dense is not None else 'disabled'} | "
+        f"RAG {'ENABLED' if rag is not None else 'disabled'}"
     )
     yield
     state.clear()
@@ -91,9 +108,25 @@ _CORS_ORIGINS = [
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_CORS_ORIGINS,
-    allow_methods=["GET"],
+    allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
+
+
+class AskRequest(BaseModel):
+    """Request body for grounded RAG question answering."""
+
+    query: str = Field(..., min_length=1, max_length=512)
+    top_k: int = Field(5, ge=1, le=10)
+    category: Optional[str] = Field(None, max_length=100)
+
+    @field_validator("query")
+    @classmethod
+    def _strip_non_empty(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Query must not be empty.")
+        return cleaned
 
 
 def _engine() -> SearchEngine:
@@ -112,6 +145,7 @@ def health():
         "documents": engine.index.num_docs,
         "vocabulary": engine.index.vocabulary_size,
         "bert_available": engine.dense is not None,
+        "rag_available": state.get("rag") is not None,
         "methods": list(METHODS),
     }
 
@@ -148,6 +182,23 @@ def search(
     return engine.search(
         q, method=method, top_k=top_k, category=category, relevant_ids=relevant_ids
     ).to_dict()
+
+
+@app.post("/api/ask", response_model=AskResponse)
+def ask(payload: AskRequest):
+    _engine()
+    rag = state.get("rag")
+    if rag is None:
+        raise HTTPException(
+            503,
+            "RAG is not configured. Set LLM_API_KEY to enable /api/ask.",
+        )
+    try:
+        return rag.ask(payload.query, top_k=payload.top_k, category=payload.category)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(502, "Upstream LLM request failed.") from exc
 
 
 # --- Serve the built frontend (if present) -------------------------------- #
