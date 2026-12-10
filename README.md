@@ -41,7 +41,8 @@ semantic search. Served through a **FastAPI** backend and a **React** frontend.
   precomputed once (no re-tokenisation at query time).
 - **Reuse the trained model, don't retrain** — the full-dataset BERT index is
   hosted; the run scripts auto-download it instead of spending ~30 min embedding.
-- **Tested** — 39 `pytest` tests, typed dataclasses, graceful offline fallbacks.
+- **Tested** — 61 `pytest` tests, typed dataclasses/Pydantic contracts, graceful offline fallbacks.
+- **Grounded RAG (`POST /api/ask`)** — optional tool-calling (`search_news`) Q&A layer with pre-LLM score/coverage gating, strict JSON synthesis, and fail-closed post-LLM citation verification.
 
 ## Architecture
 
@@ -55,7 +56,9 @@ flowchart LR
     E --> G{Hybrid fusion<br/>RRF}
     F --> G
     G --> H[FastAPI /api/search]
+    G --> R[RAGPipeline /api/ask<br/>tool call · score gate · citation check]
     H --> I[React UI]
+    R --> I
 ```
 
 ## Retrieval methods
@@ -105,6 +108,7 @@ run.bat full lite  # full dataset, no BERT
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 pip install -r requirements-bert.txt                # for BERT / Hybrid
+pip install -r requirements-rag.txt                 # optional: OpenAI-compatible RAG client
 
 # 2. Build the index (+ dense embeddings) from the committed sample (~700 docs)
 python scripts/build_index.py --bert
@@ -146,20 +150,25 @@ of PyTorch it is used automatically; otherwise encoding runs on CPU.
 
 ```bash
 python scripts/evaluate.py     # Precision@K / Recall / F1 / latency per method
+python scripts/eval_rag.py --method hybrid --mode offline --ablation
 ```
+
+See [docs/EVALUATION.md](docs/EVALUATION.md) for grounded RAG evaluation results, safeguard ablation metrics, and observed failure modes.
 
 ## API
 
 | Endpoint | Description |
 |---|---|
-| `GET /api/health` | Index stats and available methods |
+| `GET /api/health` | Index stats, `bert_available`, `rag_available`, and available methods |
 | `GET /api/categories` | Category list (for the UI filter) |
 | `GET /api/search?q=...&method=...&top_k=...&category=...&relevant_ids=...` | Run a search |
+| `POST /api/ask` | Grounded RAG Q&A with verified `[doc_id]` citations (requires `LLM_API_KEY`; returns `503` otherwise) |
 
 - `method` ∈ `hybrid` · `bert` · `bm25` · `tfidf` · `prf` · `wordnet` (defaults
   to `hybrid`, or `bm25` if BERT isn't built).
 - `relevant_ids` (repeatable) — document ids the user marked relevant; turns
   `prf` into true relevance feedback.
+- `LLM_API_KEY` (plus optional `LLM_MODEL`, default `gpt-4o-mini`, and `LLM_BASE_URL`) enables `POST /api/ask`; `lite` deployments without `LLM_API_KEY` continue running search normally.
 
 ## Results
 
@@ -197,13 +206,15 @@ news-search-engine/
 │   ├── expansion.py      # relevance feedback · WordNet
 │   ├── dense.py          # dense BERT retriever (document embeddings)
 │   ├── engine.py         # SearchEngine (public API)
+│   ├── rag.py            # RAGPipeline (tool calling, gates, citation verifier)
 │   └── evaluate.py       # P@K · Recall · F1
 ├── api/main.py           # FastAPI app (serves API + built UI)
 ├── frontend/             # React + Vite UI
-├── scripts/              # download_data.py · build_index.py · download_model.py · evaluate.py
+├── scripts/              # download_data.py · build_index.py · download_model.py · evaluate.py · eval_rag.py
+├── docs/EVALUATION.md    # RAG evaluation report and failure modes
 ├── notebooks/demo.ipynb  # end-to-end walkthrough
-├── tests/                # pytest suite (39 tests)
-└── data/                 # sample_news.jsonl (committed)
+├── tests/                # pytest suite (61 tests)
+└── data/                 # sample_news.jsonl · eval_rag.jsonl (committed)
 ```
 
 ## Tech stack
