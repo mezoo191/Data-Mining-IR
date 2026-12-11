@@ -252,6 +252,12 @@ export default function App() {
             Relevance feedback: tick the results that match what you want, then refine the search.
           </p>
         )}
+
+        <p className="warmup-note">
+          {askMode
+            ? "Note: The first query may take longer while the embedding model warms up; subsequent queries are much faster (Ask mode also includes live LLM response time)."
+            : "Note: The first Hybrid/BERT search may take longer while the embedding model warms up; subsequent searches are much faster."}
+        </p>
       </section>
 
       {error && <div className="error">⚠ {error}</div>}
